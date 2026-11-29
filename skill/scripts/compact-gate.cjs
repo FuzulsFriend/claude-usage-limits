@@ -12,18 +12,18 @@
 //    No context file (headless claude -p builders have no status line) = no nag.
 //
 // CLI (the session runs these through Bash; the session id comes from CLAUDE_CODE_SESSION_ID):
-//   node <skill>/scripts/compact-gate.cjs notes "<next step; running ids; files to re-read>"
-//   node <skill>/scripts/compact-gate.cjs mark prepared        (refused without notes)
-//   node <skill>/scripts/compact-gate.cjs mark unsafe "<what is running>"
-//   node <skill>/scripts/compact-gate.cjs status
-//   node <skill>/scripts/compact-gate.cjs --self-test
-// Files: <config>/usage-sessions/<id>.compact-state.json, <id>.compact-notes.md, compact-gate.log. Never fails a session.
+//   node ~/.claude/hooks/compact-gate.cjs notes "<next step; running ids; files to re-read>"
+//   node ~/.claude/hooks/compact-gate.cjs mark prepared        (refused without notes)
+//   node ~/.claude/hooks/compact-gate.cjs mark unsafe "<what is running>"
+//   node ~/.claude/hooks/compact-gate.cjs status
+//   node ~/.claude/hooks/compact-gate.cjs --self-test
+// Files: ~/.claude/usage-sessions/<id>.compact-state.json, <id>.compact-notes.md, compact-gate.log. Never fails a session.
 'use strict';
 const fs = require('fs'), os = require('os'), path = require('path');
 const FORCE_PCT = 85, PREP_FRESH_MIN = 30, NAG_MIN = 10, CTX_FRESH_MIN = 15;
 // ponytail: one source for the trigger: the same env var Claude Code reads.
 const TRIGGER_PCT = Number(process.env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE) || 50;
-// Commands printed to the session name THIS file, wherever it is installed (any folder).
+// Commands printed to the session name THIS file, wherever it is installed (~/.claude/hooks or <skill>/scripts).
 const SELF = 'node "' + __filename.split(path.sep).join('/') + '"';
 const DIR = process.env.COMPACT_GATE_DIR || path.join(process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'), 'usage-sessions');
 const okId = (id) => /^[A-Za-z0-9_-]+$/.test(String(id || ''));
@@ -39,20 +39,31 @@ function contextPct(id, now) {
   return fresh(j.at, CTX_FRESH_MIN, now) ? j.context_window.used_percentage : null;
 }
 
+// After MAX_COMPACTIONS a session never compacts again: it keeps working until the trigger, then hands over to a
+// successor instead of a 5th compaction. Same number as count-compactions.cjs LIMIT.
+const MAX_COMPACTIONS = 4;
+const compactions = (id) => Number((readJson(f(id, '.compactions.json')) || {}).count) || 0;
+
 // Pure: should this compaction be held? -> { hold, why }
-function decide({ trigger, state, ctx, now }) {
+function decide({ trigger, state, ctx, now, done = 0 }) {
   if (trigger !== 'auto') return { hold: false, why: 'manual' };
   if (typeof ctx === 'number' && ctx >= FORCE_PCT) return { hold: false, why: 'force-ctx-' + ctx };
+  if (done >= MAX_COMPACTIONS) return { hold: true, why: done + ' compactions: hand over to a successor, never compact again' };
   if (state && state.state === 'prepared' && fresh(state.at, PREP_FRESH_MIN, now)) return { hold: false, why: 'prepared' };
   return { hold: true, why: state && state.state === 'unsafe' ? 'unsafe: ' + (state.reason || '') : 'not prepared' };
 }
 
 // Pure: at a turn end, tell the session to prepare? -> null or the reason text
-function nag({ state, ctx, now, stopHookActive, trigger = TRIGGER_PCT }) {
+function nag({ state, ctx, now, stopHookActive, trigger = TRIGGER_PCT, done = 0 }) {
   if (stopHookActive || typeof ctx !== 'number' || ctx < trigger) return null;
-  if (state && state.state === 'prepared' && fresh(state.at, PREP_FRESH_MIN, now)) return null;
+  if (done < MAX_COMPACTIONS && state && state.state === 'prepared' && fresh(state.at, PREP_FRESH_MIN, now)) return null;
   if (state && fresh(state.nagAt, NAG_MIN, now)) return null;
   if (state && state.state === 'unsafe' && fresh(state.at, NAG_MIN, now)) return null;
+  if (done >= MAX_COMPACTIONS) return 'Context is ' + ctx + '% and this session has been compacted ' + done + ' times: it does NOT'
+    + ' compact again, it HANDS OVER (usage-limits skill section 8). If anything is running, run: ' + SELF + ' mark unsafe "<what>"'
+    + ' and end the turn; you are asked again in ' + NAG_MIN + ' minutes. If nothing runs: write HANDOFF.md (goal, state, decisions,'
+    + ' open items, exact next steps, files, anything running), push it, start the successor through a one-time scheduled task,'
+    + ' and once it confirms it took over and told the team, say SAFE TO CLOSE.';
   return 'Context is ' + ctx + '% (compaction trigger ' + trigger + '%). Find the safe moment to compact (usage-limits skill section 7).'
     + ' If anything is running in this session (a shell task, Monitor, agent, CI wait, a merge or production step mid-way), run:'
     + ' ' + SELF + ' mark unsafe "<what>" and end the turn; you are asked again in ' + NAG_MIN + ' minutes.'
@@ -71,7 +82,7 @@ function preCompact(j) {
   const id = String(j.session_id || '');
   if (!okId(id)) process.exit(0);
   const now = Date.now(), state = readJson(f(id, '.compact-state.json')), ctx = contextPct(id, now);
-  const d = decide({ trigger: j.trigger, state, ctx, now });
+  const d = decide({ trigger: j.trigger, state, ctx, now, done: compactions(id) });
   log(id.slice(0, 8) + ' precompact trigger=' + j.trigger + ' ctx=' + ctx + ' ' + (d.hold ? 'HELD' : 'ALLOWED') + ' (' + d.why + ')');
   if (d.hold) {
     process.stderr.write('Compaction held by compact-gate (' + d.why + '). It goes through after: notes "<...>" then mark prepared.');
@@ -88,7 +99,7 @@ function stop(j) {
   const id = String(j.session_id || '');
   if (!okId(id)) process.exit(0);
   const now = Date.now(), state = readJson(f(id, '.compact-state.json')), ctx = contextPct(id, now);
-  const reason = nag({ state, ctx, now, stopHookActive: !!j.stop_hook_active });
+  const reason = nag({ state, ctx, now, stopHookActive: !!j.stop_hook_active, done: compactions(id) });
   if (!reason) process.exit(0);
   write(f(id, '.compact-state.json'), JSON.stringify({ ...(state || { state: 'none' }), nagAt: new Date(now).toISOString() }));
   log(id.slice(0, 8) + ' stop ctx=' + ctx + ' NAG');
@@ -138,6 +149,10 @@ function selfTest() {
   t(nag({ state: { state: 'unsafe', at: ago(2) }, ctx: 60, now, stopHookActive: false, trigger: 50 }) === null, 'just marked unsafe = quiet');
   t(typeof nag({ state: { state: 'unsafe', at: ago(NAG_MIN + 1) }, ctx: 60, now, stopHookActive: false, trigger: 50 }) === 'string', 'unsafe older than NAG_MIN = ask again');
   t(nag({ state: null, ctx: null, now, stopHookActive: false, trigger: 50 }) === null, 'no context file (headless) = no nag');
+  t(decide({ trigger: 'auto', state: P, ctx: 55, now, done: MAX_COMPACTIONS }).hold === true, 'after 4 compactions, prepared still = HOLD (hand over)');
+  t(decide({ trigger: 'auto', state: P, ctx: 55, now, done: MAX_COMPACTIONS - 1 }).hold === false, 'after 3 compactions, prepared = allow');
+  t(/HANDS OVER/.test(nag({ state: P, ctx: 55, now, stopHookActive: false, trigger: 50, done: MAX_COMPACTIONS }) || ''), 'after 4 compactions the nag says hand over, even if prepared');
+  t(!/HANDS OVER/.test(nag({ state: null, ctx: 55, now, stopHookActive: false, trigger: 50, done: 3 }) || ''), 'after 3 compactions the nag says prepare');
   console.log('compact-gate self-test ok (' + n + ' asserts)');
 }
 
