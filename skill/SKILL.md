@@ -1,6 +1,6 @@
 ---
 name: usage-limits
-description: Track Claude usage limits (the 5-hour limit where the plan has one, the weekly limit, and THIS session's context window) during any substantial or long-running work, plan phases to fit what is left, stop at a clean boundary near a limit, arm an automatic resume after a reset, tell the user when the session's context reaches 50, 60 and 70% and whether that moment is a safe point to compact, and after more than 5 compactions of one session recommend a fresh session with a HANDOFF.md and a copy-paste start prompt. Use at the start of any multi-step task, before spawning agents or workflows, between phases, and whenever a session will run unattended or through a reset. Triggers include "watch the limits", "usage", "weekly limit", "session limit", "context window", "when should I compact", "compact", "pause until reset", "resume after reset", "continue automatically".
+description: Track Claude usage limits (the 5-hour limit where the plan has one, the weekly limit, and THIS session's context window) during any substantial or long-running work, plan phases to fit what is left, stop at a clean boundary near a limit, arm an automatic resume after a reset, tell the user when the session's context reaches 50, 60 and 70% and whether that moment is a safe point to compact, and after 4 compactions of one session (never a 5th) recommend a fresh session with a HANDOFF.md and a copy-paste start prompt. Use at the start of any multi-step task, before spawning agents or workflows, between phases, and whenever a session will run unattended or through a reset. Triggers include "watch the limits", "usage", "weekly limit", "session limit", "context window", "when should I compact", "compact", "pause until reset", "resume after reset", "continue automatically".
 ---
 
 # Usage limits: plan, pace, stop clean, resume on time, compact at the right moment
@@ -85,15 +85,15 @@ The context window is per session (unlike the account limits). The status line w
 - **Checkpoints:** when the session first reaches **50%**, **60%** and **70%**, give the user ONE short heads-up per checkpoint (never repeat one): the percentage, and whether NOW is a safe moment to compact (with the gate: whether the session is marked safe). At 70% the compaction is due at the very next safe point.
 - **Safe to compact now** means: none of your agents, panels or reviewers is running or about to report; no CI result is about to drive a merge or an apply in the next minutes; no production, database or money step is mid-way; and everything in flight is written to files (ledger, board, plan, handoff), because a compaction keeps only a summary and reports arriving during it can be lost.
 - If it is safe (with the gate, mark it safe and it compacts by itself; without the gate): "This session's context is at 60%. This is a safe point to compact: nothing is running. I recommend /compact now." If it is not: say what is still running and that you will say when the window opens, then do.
-- **Past 70% (a miss):** compact at the very next safe point; a fresh session from a written handoff only after more than 5 compactions (section 8) or on the user's word.
+- **Past 70% (a miss):** compact at the very next safe point; a fresh session from a written handoff after 4 compactions (section 8) or on the user's word.
 - **Relaying for other sessions** (a lead passing department alerts to the user): relay only a checkpoint with its number read from that session's context file ("context 60% (file), safe"). "Safe to compact" alone only means a window is open, not that a compaction is needed; a guessed percentage from a session with no file is not a checkpoint either. Without a number, ask the session first.
 - Before recommending a compaction, write down anything that lives only in the conversation (decisions, open questions, the next step), so the summary cannot lose it.
 
-## 8. Compaction count: a fresh session after more than 5
+## 8. Compaction count: a fresh session after 4
 
 A SessionStart hook (matcher `compact`, `scripts/count-compactions.cjs`) counts every compaction of this session in `<config>/usage-sessions/$CLAUDE_CODE_SESSION_ID.compactions.json` and reports the count after each one. No hook: count the compaction summaries in your context; seed the file with the true number if it started late.
 
-- **More than 5 compactions** (the hook also shows the user a notice), or earlier when the session is bloated at a clean boundary: recommend a fresh session.
+- **4 compactions, with the context at 50-70%: never compact a 5th time** (the hook also shows the user a notice), or earlier when the session is bloated at a clean boundary: recommend a fresh session.
   1. Write a `HANDOFF.md` that a session knowing nothing can continue from: goal, state, decisions and reasons, open items and owners, exact next steps, key files and commands, anything still running.
   2. Write ONE start line: `Read <path>/HANDOFF.md in full, then continue from its "Next steps". <role>.`
   3. Either give the user the start line to paste into a new session, or (unattended work) start the successor yourself through a ONE-TIME OS scheduled task, never as a child process of this session: a session launched from inside another saves no transcript and cannot be resumed. The lead-loop skill describes this self-replicating handover in full.

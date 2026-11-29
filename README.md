@@ -25,7 +25,7 @@ In every case the numbers existed. Claude Code just does not hand them to the mo
 2. **Plan with what is left.** Before a big task, estimate its cost. If it will not fit before the reset, say so and propose the heavy phase for after it.
 3. **Stop at a clean boundary, not mid-step.** At 90-95% of a limit the step in hand finishes and the session stops. A money, database or merge step is never started when the budget cannot finish it.
 4. **A resume that exists.** "I'll continue after the reset" means nothing without a scheduled wake-up. The skill arms one, one minute after the reset, and tells you when it fires.
-5. **Compact by 70%, on purpose.** Heads-ups at 50, 60 and 70% of the context window, each with a verdict: is now a safe moment to compact? After more than 5 compactions, it recommends a fresh session with a written handoff.
+5. **Compact by 70%, on purpose.** Heads-ups at 50, 60 and 70% of the context window, each with a verdict: is now a safe moment to compact? After 4 compactions (context at 50-70%, never a 5th), it recommends a fresh session with a written handoff.
 6. **Automatic compaction at a safe point.** Claude Code compacts at 60%. A `PreCompact` hook holds it while the session has marked itself unsafe (agents running, a merge half-done), and passes the session's notes to the summary. It always lets one through at 85% context, so nothing stalls.
 
 <p align="center">
