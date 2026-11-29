@@ -49,42 +49,58 @@ try {
   ok(/no usage-latest.json/.test(r3.stdout) && /Do not guess/.test(r3.stdout), 'missing file is reported, not guessed');
   fs.rmSync(empty, { recursive: true, force: true });
 
-  // compaction hook: counts, and escalates above 5
-  const hook = (n) => JSON.parse(run('count-compactions.cjs', JSON.stringify({ session_id: 'sess_abc-123', source: 'compact' })).stdout);
+  // compaction hook: counts, and escalates from the 4th compaction (a fresh session instead of a 5th)
+  const hook = () => JSON.parse(run('count-compactions.cjs', JSON.stringify({ session_id: 'sess_abc-123', source: 'compact' })).stdout);
   let out;
-  for (let i = 1; i <= 5; i++) out = hook();
-  ok(/compacted 5 times/.test(out.hookSpecificOutput.additionalContext) && !out.systemMessage, 'five compactions: counted, no escalation');
+  for (let i = 1; i <= 3; i++) out = hook();
+  ok(/compacted 3 times/.test(out.hookSpecificOutput.additionalContext) && !out.systemMessage, 'three compactions: counted, no escalation');
   out = hook();
-  ok(/compacted 6 times/.test(out.hookSpecificOutput.additionalContext) && /fresh session/.test(out.systemMessage), 'sixth compaction escalates');
+  ok(/compacted 4 times/.test(out.hookSpecificOutput.additionalContext) && /fresh session/.test(out.systemMessage) && /fifth|5th/.test(out.hookSpecificOutput.additionalContext), 'fourth compaction escalates: hand over, never a 5th');
+  out = hook();
   ok(run('count-compactions.cjs', JSON.stringify({ session_id: 'sess_abc-123', source: 'startup' })).stdout === '', 'non-compact start is ignored');
   const counted = JSON.parse(fs.readFileSync(path.join(dir, 'usage-sessions', 'sess_abc-123.compactions.json'), 'utf8'));
-  ok(counted.count === 6, 'count file says 6');
-  ok(/compactions so far: 6/.test(run('read-usage.cjs', '', { CLAUDE_CODE_SESSION_ID: 'sess_abc-123' }).stdout), 'reader shows the compaction count');
+  ok(counted.count === 5, 'count file says 5');
+  ok(/compactions so far: 5/.test(run('read-usage.cjs', '', { CLAUDE_CODE_SESSION_ID: 'sess_abc-123' }).stdout), 'reader shows the compaction count');
 
-  // compact gate: hold, allow, manual, stale, forced, self-test
-  const gate = (payload, env) => spawnSync(process.execPath, [path.join(scripts, 'compact-gate.cjs')],
-    { input: JSON.stringify(payload), encoding: 'utf8', env: { ...process.env, CLAUDE_CONFIG_DIR: dir, ...env } });
+  // compact gate v2: held by default, allowed only when prepared (or forced), manual never held, stop hook nags
+  const gdir = path.join(dir, 'usage-sessions');
+  const genv = (env) => ({ ...process.env, CLAUDE_CONFIG_DIR: dir, COMPACT_GATE_DIR: gdir, ...env });
+  const gate = (payload, args) => spawnSync(process.execPath, [path.join(scripts, 'compact-gate.cjs'), ...(args || [])],
+    { input: JSON.stringify(payload), encoding: 'utf8', env: genv({}) });
   const gcli = (args, id) => spawnSync(process.execPath, [path.join(scripts, 'compact-gate.cjs'), ...args],
-    { encoding: 'utf8', env: { ...process.env, CLAUDE_CONFIG_DIR: dir, CLAUDE_CODE_SESSION_ID: id } });
-  const gid = 'gate_sess-1', gstate = path.join(dir, 'usage-sessions', gid + '.compact-state.json');
+    { encoding: 'utf8', env: genv({ CLAUDE_CODE_SESSION_ID: id }) });
+  const ctxFile = (id, pct) => fs.writeFileSync(path.join(gdir, id + '.json'), JSON.stringify({ at: new Date().toISOString(), context_window: { used_percentage: pct } }));
+  const gid = 'gate_sess-1', gstate = path.join(gdir, gid + '.compact-state.json');
+  ok(gate({ session_id: gid, trigger: 'auto' }).status === 2, 'no mark: an automatic compaction is held by default (exit 2)');
   gcli(['mark', 'unsafe', 'two agents running'], gid);
   const held = gate({ session_id: gid, trigger: 'auto' });
-  ok(held.status === 2 && /held by compact-gate/.test(held.stderr), 'unsafe: auto compaction is held (exit 2)');
+  ok(held.status === 2 && /held by compact-gate/.test(held.stderr) && /two agents running/.test(held.stderr), 'unsafe: held, with the reason');
   ok(gate({ session_id: gid, trigger: 'manual' }).status === 0, 'manual compaction is never held');
-  gcli(['notes', 'ledger at ./LEDGER.md, next: merge piece 3'], gid);
   gcli(['mark', 'safe'], gid);
+  ok(gate({ session_id: gid, trigger: 'auto' }).status === 2, 'mark safe only clears unsafe: still held');
+  ok(gcli(['mark', 'prepared'], gid).status === 1, 'mark prepared is refused without notes');
+  gcli(['notes', 'ledger at ./LEDGER.md, next: merge piece 3'], gid);
+  ok(gcli(['mark', 'prepared'], gid).status === 0, 'mark prepared works once notes exist');
   const allowed = gate({ session_id: gid, trigger: 'auto' });
-  ok(allowed.status === 0 && /ledger at \.\/LEDGER\.md/.test(allowed.stdout), 'safe: allowed, and the notes are printed');
-  gcli(['mark', 'unsafe', 'old step'], gid);
+  ok(allowed.status === 0 && allowed.stdout.includes('ledger at ./LEDGER.md'), 'prepared: allowed, and the notes are printed');
+  ok(gate({ session_id: gid, trigger: 'auto' }).status === 2, 'the mark is reset after a compaction: prepare again');
+  gcli(['mark', 'prepared'], gid);
   const st = JSON.parse(fs.readFileSync(gstate, 'utf8'));
-  st.at = new Date(Date.now() - 4 * 3600 * 1000).toISOString();
+  st.at = new Date(Date.now() - 31 * 60000).toISOString();
   fs.writeFileSync(gstate, JSON.stringify(st));
-  ok(gate({ session_id: gid, trigger: 'auto' }).status === 0, 'a mark over 3 hours old is allowed');
-  gcli(['mark', 'unsafe', 'fresh step'], gid);
-  ok(gate({ session_id: gid, trigger: 'auto' }).status === 2, 'a fresh mark holds again');
-  fs.writeFileSync(path.join(dir, 'usage-sessions', gid + '.json'), JSON.stringify({ at: new Date().toISOString(), context_window: { used_percentage: 86 } }));
+  ok(gate({ session_id: gid, trigger: 'auto' }).status === 2, 'a prepared mark older than 30 minutes is stale: held');
+  ctxFile(gid, 86);
   ok(gate({ session_id: gid, trigger: 'auto' }).status === 0, 'forced through at 85% context (the file the status line writes)');
-  ok(spawnSync(process.execPath, [path.join(scripts, 'compact-gate.cjs'), '--self-test'], { encoding: 'utf8' }).status === 0, 'compact-gate --self-test passes');
+  // Stop hook: asks once, from the trigger, and stays quiet afterwards
+  const sid = 'gate_sess-2';
+  ctxFile(sid, 40);
+  ok(gate({ session_id: sid }, ['stop']).stdout === '', 'stop hook: quiet below the trigger');
+  ctxFile(sid, 55);
+  const nag = gate({ session_id: sid }, ['stop']);
+  ok(/"decision":"block"/.test(nag.stdout) && /PREPARE/.test(nag.stdout) && /mark prepared/.test(nag.stdout), 'stop hook: from the trigger, asks the session to prepare');
+  ok(gate({ session_id: sid }, ['stop']).stdout === '', 'stop hook: asks at most every 10 minutes');
+  const selfTest = spawnSync(process.execPath, [path.join(scripts, 'compact-gate.cjs'), '--self-test'], { encoding: 'utf8' });
+  ok(selfTest.status === 0 && selfTest.stdout.includes('self-test ok (15 asserts)'), 'compact-gate --self-test passes: ' + selfTest.stdout);
 } finally {
   fs.rmSync(dir, { recursive: true, force: true });
 }

@@ -1,6 +1,6 @@
 {
   "env": {
-    "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": "60"
+    "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": "50"
   },
   "statusLine": {
     "type": "command",
@@ -13,6 +13,17 @@
           {
             "type": "command",
             "command": "node /ABSOLUTE/PATH/TO/.claude/skills/usage-limits/scripts/compact-gate.cjs",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node /ABSOLUTE/PATH/TO/.claude/skills/usage-limits/scripts/compact-gate.cjs stop",
             "timeout": 10
           }
         ]

@@ -1,104 +1,148 @@
-// Safe-point gate for compaction (usage-limits skill, section 7).
-// Claude Code compacts on its own at CLAUDE_AUTOCOMPACT_PCT_OVERRIDE (settings.json env). This PreCompact hook decides
-// WHEN: an AUTO compaction is held (exit 2) while the session has marked itself "unsafe" (agents running, a merge or a
-// production step mid-way). It retries on the next turn. A held compaction always goes through once the context is
-// >= FORCE_PCT, after MAX_BLOCKS holds in a row, or when the mark is older than STALE_H. A manual /compact is never held.
-// When it lets a compaction through, it prints the session's own notes (what the summary must keep) to stdout.
+// Safe-point gate for compaction, v2: trigger at 50% context, hold an automatic compaction until the session has found a safe
+// moment and prepared for it, then let it through.
+//
+// How it works (usage-limits skill section 7):
+// 1. Claude Code tries an automatic compaction once the context passes CLAUDE_AUTOCOMPACT_PCT_OVERRIDE (settings.json env, 50).
+// 2. PreCompact (no args): an AUTO compaction is HELD (exit 2) unless the session ran `mark prepared` in the last
+//    PREP_FRESH_MIN minutes. It retries every turn. Forced through only at FORCE_PCT context. A manual /compact is never held.
+//    When it lets one through, it prints the session's notes into the summary and resets the mark (next time: prepare again).
+// 3. Stop hook (`stop`): at the end of a turn, once the context is >= the trigger and the session is not prepared, it blocks
+//    the stop ONCE per NAG_MIN with the instruction: if anything runs, `mark unsafe "<what>"`; if nothing runs, PREPARE
+//    (the 5 steps), save notes, `mark prepared`. The next turn's automatic compaction then goes through.
+//    No context file (headless claude -p builders have no status line) = no nag.
 //
 // CLI (the session runs these through Bash; the session id comes from CLAUDE_CODE_SESSION_ID):
+//   node <skill>/scripts/compact-gate.cjs notes "<next step; running ids; files to re-read>"
+//   node <skill>/scripts/compact-gate.cjs mark prepared        (refused without notes)
 //   node <skill>/scripts/compact-gate.cjs mark unsafe "<what is running>"
-//   node <skill>/scripts/compact-gate.cjs mark safe
-//   node <skill>/scripts/compact-gate.cjs notes "<what the summary must keep: files, next step, running work>"
 //   node <skill>/scripts/compact-gate.cjs status
 //   node <skill>/scripts/compact-gate.cjs --self-test
-// Files, in <config>/usage-sessions (the folder statusline.cjs writes; <config> is $CLAUDE_CONFIG_DIR, else ~/.claude):
-// <id>.json (context %, read only), <id>.compact-state.json, <id>.compact-notes.md, compact-gate.log. Never fails a session.
+// Files: <config>/usage-sessions/<id>.compact-state.json, <id>.compact-notes.md, compact-gate.log. Never fails a session.
 'use strict';
 const fs = require('fs'), os = require('os'), path = require('path');
-const FORCE_PCT = 85, MAX_BLOCKS = 6, STALE_H = 3, CTX_FRESH_MIN = 15;
-const DIR = process.env.COMPACT_GATE_DIR || path.join(process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'), 'usage-sessions');
+const FORCE_PCT = 85, PREP_FRESH_MIN = 30, NAG_MIN = 10, CTX_FRESH_MIN = 15;
+// ponytail: one source for the trigger: the same env var Claude Code reads.
+const TRIGGER_PCT = Number(process.env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE) || 50;
+// Commands printed to the session name THIS file, wherever it is installed (any folder).
+const SELF = 'node "' + __filename.split(path.sep).join('/') + '"';
+const DIR = process.env.COMPACT_GATE_DIR || path.join(os.homedir(), '.claude', 'usage-sessions');
 const okId = (id) => /^[A-Za-z0-9_-]+$/.test(String(id || ''));
 const f = (id, ext) => path.join(DIR, id + ext);
 const readJson = (p) => { try { return JSON.parse(fs.readFileSync(p, 'utf8')); } catch (e) { return null; } };
 const write = (p, s) => { try { fs.mkdirSync(DIR, { recursive: true }); fs.writeFileSync(p, s); } catch (e) { /* never break */ } };
 const log = (line) => { try { fs.mkdirSync(DIR, { recursive: true }); fs.appendFileSync(path.join(DIR, 'compact-gate.log'), new Date().toISOString() + ' ' + line + '\n'); } catch (e) { /* ignore */ } };
+const fresh = (iso, min, now) => { const t = Date.parse(iso || ''); return !!t && now - t <= min * 60000; };
 
 function contextPct(id, now) {
   const j = readJson(f(id, '.json'));
   if (!j || !j.context_window || typeof j.context_window.used_percentage !== 'number') return null;
-  const at = Date.parse(j.at || '');
-  if (!at || now - at > CTX_FRESH_MIN * 60000) return null;
-  return j.context_window.used_percentage;
+  return fresh(j.at, CTX_FRESH_MIN, now) ? j.context_window.used_percentage : null;
 }
 
-// Pure decision: returns { hold, why }.
+// Pure: should this compaction be held? -> { hold, why }
 function decide({ trigger, state, ctx, now }) {
   if (trigger !== 'auto') return { hold: false, why: 'manual' };
-  if (!state || state.state !== 'unsafe') return { hold: false, why: 'safe' };
-  const at = Date.parse(state.at || '');
-  if (!at || now - at > STALE_H * 3600000) return { hold: false, why: 'stale-mark' };
   if (typeof ctx === 'number' && ctx >= FORCE_PCT) return { hold: false, why: 'force-ctx-' + ctx };
-  if ((state.blocks || 0) >= MAX_BLOCKS) return { hold: false, why: 'force-max-blocks' };
-  return { hold: true, why: 'unsafe: ' + (state.reason || '') };
+  if (state && state.state === 'prepared' && fresh(state.at, PREP_FRESH_MIN, now)) return { hold: false, why: 'prepared' };
+  return { hold: true, why: state && state.state === 'unsafe' ? 'unsafe: ' + (state.reason || '') : 'not prepared' };
+}
+
+// Pure: at a turn end, tell the session to prepare? -> null or the reason text
+function nag({ state, ctx, now, stopHookActive, trigger = TRIGGER_PCT }) {
+  if (stopHookActive || typeof ctx !== 'number' || ctx < trigger) return null;
+  if (state && state.state === 'prepared' && fresh(state.at, PREP_FRESH_MIN, now)) return null;
+  if (state && fresh(state.nagAt, NAG_MIN, now)) return null;
+  if (state && state.state === 'unsafe' && fresh(state.at, NAG_MIN, now)) return null;
+  return 'Context is ' + ctx + '% (compaction trigger ' + trigger + '%). Find the safe moment to compact (usage-limits skill section 7).'
+    + ' If anything is running in this session (a shell task, Monitor, agent, CI wait, a merge or production step mid-way), run:'
+    + ' ' + SELF + ' mark unsafe "<what>" and end the turn; you are asked again in ' + NAG_MIN + ' minutes.'
+    + ' If nothing runs: PREPARE (1. list running things with ids, logs and what they feed; 2. refresh your board or ledger Now;'
+    + ' 3. write down conversation-only decisions, promises and the next step; 4. ' + SELF + ' notes "<next step;'
+    + ' running ids; files to re-read>"), then ' + SELF + ' mark prepared, then end the turn. The automatic'
+    + ' compaction runs at the next turn.';
 }
 
 const STANDARD = 'Compaction notes (compact-gate.cjs): keep every decision the user made with their words, the open items and their'
   + ' owners, the exact next step, the files and commands that matter, and anything still running (agent ids, PIDs, monitors, crons).';
 
-function hook(raw) {
-  let j = {};
-  try { j = JSON.parse(raw); } catch (e) { process.exit(0); }
+function readStdin(cb) { let raw = ''; process.stdin.on('data', (c) => { raw += c; }); process.stdin.on('end', () => { let j = {}; try { j = JSON.parse(raw); } catch (e) { process.exit(0); } cb(j); }); }
+
+function preCompact(j) {
   const id = String(j.session_id || '');
   if (!okId(id)) process.exit(0);
-  const now = Date.now();
-  const state = readJson(f(id, '.compact-state.json'));
-  const ctx = contextPct(id, now);
+  const now = Date.now(), state = readJson(f(id, '.compact-state.json')), ctx = contextPct(id, now);
   const d = decide({ trigger: j.trigger, state, ctx, now });
-  log(id.slice(0, 8) + ' trigger=' + j.trigger + ' ctx=' + ctx + ' ' + (d.hold ? 'HELD' : 'ALLOWED') + ' (' + d.why + ')');
+  log(id.slice(0, 8) + ' precompact trigger=' + j.trigger + ' ctx=' + ctx + ' ' + (d.hold ? 'HELD' : 'ALLOWED') + ' (' + d.why + ')');
   if (d.hold) {
-    write(f(id, '.compact-state.json'), JSON.stringify({ ...state, blocks: (state.blocks || 0) + 1 }));
-    process.stderr.write('Compaction held by compact-gate: this session is marked unsafe (' + (state.reason || 'no reason') + ').'
-      + ' It retries next turn. When the step ends, run: node ' + __filename + ' mark safe');
+    process.stderr.write('Compaction held by compact-gate (' + d.why + '). It goes through after: notes "<...>" then mark prepared.');
     process.exit(2);
   }
-  if (state && state.blocks) write(f(id, '.compact-state.json'), JSON.stringify({ ...state, blocks: 0 }));
   let notes = '';
   try { notes = fs.readFileSync(f(id, '.compact-notes.md'), 'utf8').trim(); } catch (e) { /* none */ }
+  write(f(id, '.compact-state.json'), JSON.stringify({ state: 'none', at: new Date(now).toISOString() }));
   process.stdout.write(STANDARD + (notes ? '\nSession notes:\n' + notes : ''));
+  process.exit(0);
+}
+
+function stop(j) {
+  const id = String(j.session_id || '');
+  if (!okId(id)) process.exit(0);
+  const now = Date.now(), state = readJson(f(id, '.compact-state.json')), ctx = contextPct(id, now);
+  const reason = nag({ state, ctx, now, stopHookActive: !!j.stop_hook_active });
+  if (!reason) process.exit(0);
+  write(f(id, '.compact-state.json'), JSON.stringify({ ...(state || { state: 'none' }), nagAt: new Date(now).toISOString() }));
+  log(id.slice(0, 8) + ' stop ctx=' + ctx + ' NAG');
+  process.stdout.write(JSON.stringify({ decision: 'block', reason }));
   process.exit(0);
 }
 
 function cli(args) {
   const id = process.env.CLAUDE_CODE_SESSION_ID;
   if (!okId(id)) { console.error('CLAUDE_CODE_SESSION_ID is not set'); process.exit(1); }
-  const [cmd, a, b] = args;
-  if (cmd === 'mark' && (a === 'safe' || a === 'unsafe')) {
-    write(f(id, '.compact-state.json'), JSON.stringify({ state: a, reason: a === 'unsafe' ? (b || '') : '', at: new Date().toISOString(), blocks: 0 }));
-    console.log('compact-gate: marked ' + a + (b ? ' (' + b + ')' : ''));
+  const [cmd, a, b] = args, now = new Date().toISOString();
+  if (cmd === 'mark' && a === 'prepared') {
+    let notes = '';
+    try { notes = fs.readFileSync(f(id, '.compact-notes.md'), 'utf8').trim(); } catch (e) { /* none */ }
+    if (!notes) { console.error('compact-gate: save notes first (notes "<next step; running ids; files>")'); process.exit(1); }
+    write(f(id, '.compact-state.json'), JSON.stringify({ state: 'prepared', at: now }));
+    console.log('compact-gate: marked prepared; the automatic compaction may run from the next turn (for ' + PREP_FRESH_MIN + ' min)');
+  } else if (cmd === 'mark' && (a === 'unsafe' || a === 'safe')) {
+    // 'safe' is kept for old callers: it only clears 'unsafe'; it never allows a compaction (that needs 'prepared').
+    write(f(id, '.compact-state.json'), JSON.stringify({ state: a === 'unsafe' ? 'unsafe' : 'none', reason: a === 'unsafe' ? (b || '') : '', at: now }));
+    console.log('compact-gate: marked ' + (a === 'unsafe' ? 'unsafe (' + (b || '') + ')' : 'not unsafe (prepare + mark prepared to allow a compaction)'));
   } else if (cmd === 'notes') {
     write(f(id, '.compact-notes.md'), String(a || '') + '\n');
     console.log('compact-gate: notes saved (' + String(a || '').length + ' chars)');
   } else if (cmd === 'status') {
-    console.log(JSON.stringify({ state: readJson(f(id, '.compact-state.json')), ctx: contextPct(id, Date.now()) }));
-  } else { console.error('usage: mark safe | mark unsafe "<reason>" | notes "<text>" | status | --self-test'); process.exit(1); }
+    console.log(JSON.stringify({ trigger: TRIGGER_PCT, state: readJson(f(id, '.compact-state.json')), ctx: contextPct(id, Date.now()) }));
+  } else { console.error('usage: notes "<text>" | mark prepared | mark unsafe "<what>" | status | --self-test'); process.exit(1); }
 }
 
 function selfTest() {
   const assert = require('assert');
-  const now = Date.parse('2026-11-29T00:00:00Z'), fresh = new Date(now - 60000).toISOString(), old = new Date(now - 4 * 3600000).toISOString();
-  const U = (x) => ({ state: 'unsafe', reason: 'r', at: fresh, blocks: 0, ...x });
-  assert.strictEqual(decide({ trigger: 'manual', state: U(), ctx: 50, now }).hold, false, 'manual never held');
-  assert.strictEqual(decide({ trigger: 'auto', state: null, ctx: 60, now }).hold, false, 'no mark = allow');
-  assert.strictEqual(decide({ trigger: 'auto', state: { state: 'safe', at: fresh }, ctx: 60, now }).hold, false, 'safe = allow');
-  assert.strictEqual(decide({ trigger: 'auto', state: U(), ctx: 60, now }).hold, true, 'unsafe = hold');
-  assert.strictEqual(decide({ trigger: 'auto', state: U(), ctx: null, now }).hold, true, 'unsafe, ctx unknown = hold');
-  assert.strictEqual(decide({ trigger: 'auto', state: U(), ctx: FORCE_PCT, now }).hold, false, 'force at FORCE_PCT');
-  assert.strictEqual(decide({ trigger: 'auto', state: U({ blocks: MAX_BLOCKS }), ctx: 60, now }).hold, false, 'force after MAX_BLOCKS');
-  assert.strictEqual(decide({ trigger: 'auto', state: U({ at: old }), ctx: 60, now }).hold, false, 'stale mark = allow');
-  console.log('compact-gate self-test ok (8 asserts)');
+  const now = Date.parse('2026-11-29T00:00:00Z'), ago = (m) => new Date(now - m * 60000).toISOString();
+  const P = { state: 'prepared', at: ago(5) };
+  let n = 0; const t = (c, m) => { assert.ok(c, m); n++; };
+  t(decide({ trigger: 'manual', state: null, ctx: 55, now }).hold === false, 'manual never held');
+  t(decide({ trigger: 'auto', state: null, ctx: 55, now }).hold === true, 'no mark = HOLD (default is hold)');
+  t(decide({ trigger: 'auto', state: { state: 'none', at: ago(1) }, ctx: 55, now }).hold === true, 'safe/none = hold');
+  t(decide({ trigger: 'auto', state: { state: 'unsafe', at: ago(1) }, ctx: 55, now }).hold === true, 'unsafe = hold');
+  t(decide({ trigger: 'auto', state: P, ctx: 55, now }).hold === false, 'fresh prepared = allow');
+  t(decide({ trigger: 'auto', state: { state: 'prepared', at: ago(PREP_FRESH_MIN + 1) }, ctx: 55, now }).hold === true, 'stale prepared = hold');
+  t(decide({ trigger: 'auto', state: null, ctx: FORCE_PCT, now }).hold === false, 'forced at FORCE_PCT');
+  t(nag({ state: null, ctx: 49, now, stopHookActive: false, trigger: 50 }) === null, 'below trigger = no nag');
+  t(typeof nag({ state: null, ctx: 50, now, stopHookActive: false, trigger: 50 }) === 'string', 'at trigger, unprepared = nag');
+  t(nag({ state: null, ctx: 60, now, stopHookActive: true, trigger: 50 }) === null, 'stop_hook_active = no nag (no loop)');
+  t(nag({ state: P, ctx: 60, now, stopHookActive: false, trigger: 50 }) === null, 'prepared = no nag');
+  t(nag({ state: { state: 'none', nagAt: ago(2) }, ctx: 60, now, stopHookActive: false, trigger: 50 }) === null, 'nagged recently = quiet');
+  t(nag({ state: { state: 'unsafe', at: ago(2) }, ctx: 60, now, stopHookActive: false, trigger: 50 }) === null, 'just marked unsafe = quiet');
+  t(typeof nag({ state: { state: 'unsafe', at: ago(NAG_MIN + 1) }, ctx: 60, now, stopHookActive: false, trigger: 50 }) === 'string', 'unsafe older than NAG_MIN = ask again');
+  t(nag({ state: null, ctx: null, now, stopHookActive: false, trigger: 50 }) === null, 'no context file (headless) = no nag');
+  console.log('compact-gate self-test ok (' + n + ' asserts)');
 }
 
 const args = process.argv.slice(2);
 if (args[0] === '--self-test') selfTest();
+else if (args[0] === 'stop') readStdin(stop);
 else if (args.length) cli(args);
-else { let raw = ''; process.stdin.on('data', (c) => { raw += c; }); process.stdin.on('end', () => hook(raw)); }
+else readStdin(preCompact);
