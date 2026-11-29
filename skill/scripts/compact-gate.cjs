@@ -25,7 +25,7 @@ const FORCE_PCT = 85, PREP_FRESH_MIN = 30, NAG_MIN = 10, CTX_FRESH_MIN = 15;
 const TRIGGER_PCT = Number(process.env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE) || 50;
 // Commands printed to the session name THIS file, wherever it is installed (any folder).
 const SELF = 'node "' + __filename.split(path.sep).join('/') + '"';
-const DIR = process.env.COMPACT_GATE_DIR || path.join(os.homedir(), '.claude', 'usage-sessions');
+const DIR = process.env.COMPACT_GATE_DIR || path.join(process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'), 'usage-sessions');
 const okId = (id) => /^[A-Za-z0-9_-]+$/.test(String(id || ''));
 const f = (id, ext) => path.join(DIR, id + ext);
 const readJson = (p) => { try { return JSON.parse(fs.readFileSync(p, 'utf8')); } catch (e) { return null; } };
