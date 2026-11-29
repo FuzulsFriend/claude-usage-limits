@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 480" width="1280" height="480" role="img" aria-labelledby="t d">
   <title id="t">The context ladder</title>
-  <desc id="d">A bar from 0 to 100 percent of the context window with checkpoints at 50, 60 and 70 percent, and what the session does at each one. After more than 5 compactions it recommends a fresh session.</desc>
+  <desc id="d">A bar from 0 to 100 percent of the context window with checkpoints at 50, 60 and 70 percent, and what the session does at each one. After 4 compactions, at the next 50 percent checkpoint, it hands over to a fresh session instead of a 5th compaction.</desc>
   <style>
     .sans{font-family:Assistant,'Segoe UI',Helvetica,Arial,sans-serif;font-weight:800}
     .mono{font-family:'IBM Plex Mono',ui-monospace,Menlo,Consolas,monospace}
@@ -53,8 +53,8 @@
 
     <rect x="60" y="280" width="270" height="150" fill="#EAE4D8" stroke="#0E0E10" stroke-width="4"/>
     <text class="sans" x="78" y="316" font-size="22" fill="#0E0E10">FRESH SESSION</text>
-    <text class="mono" x="78" y="346" font-size="16" fill="#57534B">after more than 5</text>
-    <text class="mono" x="78" y="368" font-size="16" fill="#57534B">compactions (a hook</text>
-    <text class="mono" x="78" y="390" font-size="16" fill="#57534B">counts): HANDOFF.md.</text>
+    <text class="mono" x="78" y="346" font-size="16" fill="#57534B">after 4 compactions,</text>
+    <text class="mono" x="78" y="368" font-size="16" fill="#57534B">at 50%: a successor</text>
+    <text class="mono" x="78" y="390" font-size="16" fill="#57534B">+ HANDOFF.md, no 5th.</text>
   </g>
 </svg>
