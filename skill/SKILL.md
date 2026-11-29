@@ -11,10 +11,12 @@ Paths use `<skill>` for the folder this skill lives in (for example `~/.claude/s
 
 ## 0. One-time setup (the numbers have to come from somewhere)
 
-Claude Code hands rate-limit and context numbers to the status line, not to the model. This skill ships a status line script that saves them to small files, and a hook that counts compactions. Without them, say so once and pace conservatively; never guess numbers. See the repo README for the exact `settings.json` snippet (`<skill>/settings.example.json`). In short:
+Claude Code hands rate-limit and context numbers to the status line, not to the model. This skill ships a status line script that saves them to small files, and a hook that counts compactions and a hook that can hold an automatic compaction. Without them, say so once and pace conservatively; never guess numbers. See the repo README for the exact `settings.json` snippet (`<skill>/settings.example.json`). In short:
 
 - `statusLine` runs `node <skill>/scripts/statusline.cjs`;
-- a `SessionStart` hook with matcher `compact` runs `node <skill>/scripts/count-compactions.cjs`.
+- a `SessionStart` hook with matcher `compact` runs `node <skill>/scripts/count-compactions.cjs`;
+- a `PreCompact` hook runs `node <skill>/scripts/compact-gate.cjs` (section 7);
+- `env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` is `"60"`, so Claude Code compacts on its own at 60% of the window.
 
 ## 1. Read the numbers
 
@@ -74,10 +76,15 @@ The context window is per session (unlike the account limits). The status line w
 
 - `context_window.used_percentage` (and `context_window_size`, `total_input_tokens`); `at` is when it was written. It refreshes when the status line redraws, so read it after a turn's work, not before the first reply. No file (another machine, an older status line): say so once and judge by the conversation's length.
 - Read it whenever you read the account numbers (start of a task, between phases, before a report).
-- **Compact by 70%, never later.** Waiting for auto-compaction at a full window is never a good idea: when the window is full, the work gets worse. Plan a compaction from 50%; do it at the first safe point between 50% and 70%. A session cannot run `/compact` on itself: say "safe to /compact now" to the user, and the user types it.
-- **Checkpoints:** when the session first reaches **50%**, **60%** and **70%**, give the user ONE short heads-up per checkpoint (never repeat one): the percentage, and whether NOW is a safe moment to compact. At 70% the compaction is due at the very next safe point.
+- **Automatic compaction at a safe point.** Claude Code compacts on its own at `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` (60 here). A `PreCompact` hook (`scripts/compact-gate.cjs`) HOLDS an automatic compaction while the session is marked unsafe and retries it next turn. It always lets one through at 85% context, after 6 holds in a row, or when the mark is over 3 hours old. A manual `/compact` is never held. The context percentage comes from the status line's per-session file (`usage-sessions/<id>.json`, `context_window.used_percentage`), so the status line must be set up. So:
+  - Before you start agents, a merge, an apply or a production step: `node <skill>/scripts/compact-gate.cjs mark unsafe "<what is running>"`. When it is done and written to files: `node <skill>/scripts/compact-gate.cjs mark safe`.
+  - Keep a short note of what the summary must keep: `node <skill>/scripts/compact-gate.cjs notes "<ledger or handoff path, next step, running ids>"`. When the hook lets a compaction through, it prints the note, and Claude Code adds it to the summary instructions.
+  - Tested: a hook exit code 2 blocks the compaction ("Compaction blocked by PreCompact hook") and the session carries on; a token in the notes appeared in the summary. NOT tested: an automatic trigger end to end (a short headless run never reaches the threshold), so watch the first real one. Self-test: `node <skill>/scripts/compact-gate.cjs --self-test`. Decisions are logged in `<config>/usage-sessions/compact-gate.log`.
+  - The user no longer needs to type `/compact`. Section 8 still counts these compactions.
+- **Compact by 70%, never later.** Waiting for auto-compaction at a full window is never a good idea: when the window is full, the work gets worse. Plan a compaction from 50%; do it at the first safe point between 50% and 70%. With the gate below, the session marks itself and compaction happens on its own at 60%. Without the gate, a session cannot run `/compact` on itself: say "safe to /compact now" to the user, and the user types it.
+- **Checkpoints:** when the session first reaches **50%**, **60%** and **70%**, give the user ONE short heads-up per checkpoint (never repeat one): the percentage, and whether NOW is a safe moment to compact (with the gate: whether the session is marked safe). At 70% the compaction is due at the very next safe point.
 - **Safe to compact now** means: none of your agents, panels or reviewers is running or about to report; no CI result is about to drive a merge or an apply in the next minutes; no production, database or money step is mid-way; and everything in flight is written to files (ledger, board, plan, handoff), because a compaction keeps only a summary and reports arriving during it can be lost.
-- If it is safe: "This session's context is at 60%. This is a safe point to compact: nothing is running. I recommend /compact now." If it is not: say what is still running and that you will say when the window opens, then do.
+- If it is safe (with the gate, mark it safe and it compacts by itself; without the gate): "This session's context is at 60%. This is a safe point to compact: nothing is running. I recommend /compact now." If it is not: say what is still running and that you will say when the window opens, then do.
 - **Past 70% (a miss):** compact at the very next safe point; a fresh session from a written handoff only after more than 5 compactions (section 8) or on the user's word.
 - **Relaying for other sessions** (a lead passing department alerts to the user): relay only a checkpoint with its number read from that session's context file ("context 60% (file), safe"). "Safe to compact" alone only means a window is open, not that a compaction is needed; a guessed percentage from a session with no file is not a checkpoint either. Without a number, ask the session first.
 - Before recommending a compaction, write down anything that lives only in the conversation (decisions, open questions, the next step), so the summary cannot lose it.

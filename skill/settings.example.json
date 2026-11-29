@@ -1,9 +1,23 @@
 {
+  "env": {
+    "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": "60"
+  },
   "statusLine": {
     "type": "command",
     "command": "node /ABSOLUTE/PATH/TO/.claude/skills/usage-limits/scripts/statusline.cjs"
   },
   "hooks": {
+    "PreCompact": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node /ABSOLUTE/PATH/TO/.claude/skills/usage-limits/scripts/compact-gate.cjs",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
     "SessionStart": [
       {
         "matcher": "compact",

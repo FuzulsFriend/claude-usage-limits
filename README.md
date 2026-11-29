@@ -26,6 +26,7 @@ In every case the numbers existed. Claude Code just does not hand them to the mo
 3. **Stop at a clean boundary, not mid-step.** At 90-95% of a limit the step in hand finishes and the session stops. A money, database or merge step is never started when the budget cannot finish it.
 4. **A resume that exists.** "I'll continue after the reset" means nothing without a scheduled wake-up. The skill arms one, one minute after the reset, and tells you when it fires.
 5. **Compact by 70%, on purpose.** Heads-ups at 50, 60 and 70% of the context window, each with a verdict: is now a safe moment to compact? After more than 5 compactions, it recommends a fresh session with a written handoff.
+6. **Automatic compaction at a safe point.** Claude Code compacts at 60%. A `PreCompact` hook holds it while the session has marked itself unsafe (agents running, a merge half-done), and passes the session's notes to the summary. It always lets one through at 85% context, so nothing stalls.
 
 <p align="center">
   <img src="assets/context-ladder.png" alt="The context ladder: heads-ups at 50, 60 and 70 percent, and a fresh session after more than 5 compactions" width="100%">
@@ -122,15 +123,19 @@ git clone https://github.com/FuzulsFriend/claude-usage-limits
 Copy-Item -Recurse claude-usage-limits\skill $HOME\.claude\skills\usage-limits
 ```
 
-**2. Wire the two scripts into `~/.claude/settings.json`** (merge with what you already have; use absolute paths). Template: [`skill/settings.example.json`](skill/settings.example.json).
+**2. Wire the scripts into `~/.claude/settings.json`** (merge with what you already have; use absolute paths). Template: [`skill/settings.example.json`](skill/settings.example.json).
 
 ```json
 {
+  "env": { "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": "60" },
   "statusLine": {
     "type": "command",
     "command": "node /home/you/.claude/skills/usage-limits/scripts/statusline.cjs"
   },
   "hooks": {
+    "PreCompact": [
+      { "hooks": [ { "type": "command", "command": "node /home/you/.claude/skills/usage-limits/scripts/compact-gate.cjs", "timeout": 10 } ] }
+    ],
     "SessionStart": [
       {
         "matcher": "compact",
@@ -143,6 +148,8 @@ Copy-Item -Recurse claude-usage-limits\skill $HOME\.claude\skills\usage-limits
 }
 ```
 
+The `PreCompact` hook and the env var are optional: they turn on automatic compaction at 60%, held while the session marks itself unsafe (`compact-gate.cjs mark unsafe "<what>"`, then `mark safe`). Skip both to keep compaction manual.
+
 On Windows use forward slashes in the paths (`C:/Users/you/.claude/skills/usage-limits/scripts/statusline.cjs`).
 
 Already have a custom status line? Keep it, and copy the two `writeFileSync` blocks from `statusline.cjs` into it. They are what the skill reads.
@@ -150,7 +157,7 @@ Already have a custom status line? Keep it, and copy the two `writeFileSync` blo
 **3. Check it**
 
 ```bash
-node claude-usage-limits/tests/run.cjs     # 16 checks on a temp folder, touches nothing of yours
+node claude-usage-limits/tests/run.cjs     # the checks on a temp folder, touches nothing of yours
 ```
 
 Start a new Claude Code session, send one message, then run `node ~/.claude/skills/usage-limits/scripts/read-usage.cjs`. You should see your own numbers.
@@ -183,8 +190,9 @@ Things worth saying out loud:
 | [`skill/scripts/statusline.cjs`](skill/scripts/statusline.cjs) | Status line: prints `5h`, `7d`, `ctx`, cost, and writes the two files the skill reads. |
 | [`skill/scripts/read-usage.cjs`](skill/scripts/read-usage.cjs) | Prints the numbers (or `--json`), flags stale files, shows reset times in local time. |
 | [`skill/scripts/count-compactions.cjs`](skill/scripts/count-compactions.cjs) | SessionStart hook for `compact`: counts compactions per session, escalates above 5. |
+| [`skill/scripts/compact-gate.cjs`](skill/scripts/compact-gate.cjs) | PreCompact hook plus a small CLI (`mark safe`, `mark unsafe`, `notes`, `status`): holds an automatic compaction while the session is unsafe. |
 | [`skill/settings.example.json`](skill/settings.example.json) | The settings snippet. |
-| [`tests/run.cjs`](tests/run.cjs) | Self-test for all three scripts. |
+| [`tests/run.cjs`](tests/run.cjs) | Self-test for all the scripts. |
 | [`assets/`](assets/) | The banner and the context ladder. |
 
 ## Field notes
@@ -203,7 +211,7 @@ It reads whatever the status line reports. If your plan has no 5-hour limit, it 
 A tiny reader call between phases. The advisor section (a cheaper main model that consults a stronger one at decision points) is optional guidance and usually saves tokens.
 
 **Does the skill compact for me?**
-No. A session cannot run `/compact` on itself. It tells you when, and you type it.
+Only if you add the optional `PreCompact` hook and the env var. Then Claude Code compacts at 60% and the hook holds it while the session is marked unsafe. Without them, a session cannot run `/compact` on itself: it tells you when, and you type it.
 
 **Will the resume really start a new session?**
 Only if you set up the OS task it describes; the skill gives the pattern, the lead-loop skill describes the successor handover in full. The tested part of this repo is the three scripts.
@@ -212,6 +220,7 @@ Only if you set up the OS task it describes; the skill gives the pattern, the le
 
 - The status line only refreshes while a session is mid-turn. After a long idle, the numbers are old until the next turn. The reader says so.
 - Model names and the advisor pairing rules change between Claude Code versions. The skill tells you to check your own `/advisor` help.
+- The compaction gate is proven in headless runs (a hold with exit code 2, notes carried into the summary). An automatic trigger is not proven in a test, because a short run never reaches the threshold.
 - The wake-up recipes for Windows, macOS and Linux are patterns, not a packaged installer.
 
 ## More from the same author
