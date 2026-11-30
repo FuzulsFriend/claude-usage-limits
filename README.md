@@ -183,6 +183,7 @@ Things worth saying out loud:
 - **A stale reading is not a reading.** The file refreshes only while a session is mid-turn; the reader flags anything older than 15 minutes.
 - **No 5-hour limit on your plan?** Then every 5-hour rule is skipped and it paces on the weekly limit and the context window.
 - **Resume timers that are not real do not count.** An OS scheduled task is the reliable one. An in-session scheduler is only for while you are at the keyboard (it can silently not fire). Background `sleep` timers are never used.
+- **The skill improves itself.** Lessons from real work go to a per-skill lessons log, are folded into the skill at 3 lines, and always before a compaction or a handover (the compact gate enforces the last one).
 - **Safe to compact means:** no agent or reviewer about to report, no CI result about to drive a merge, no production or money step half-done, and everything in flight written to files.
 
 ## What is in the box
@@ -195,6 +196,7 @@ Things worth saying out loud:
 | [`skill/scripts/count-compactions.cjs`](skill/scripts/count-compactions.cjs) | SessionStart hook for `compact`: counts compactions per session, escalates from the 4th. |
 | [`skill/scripts/compact-gate.cjs`](skill/scripts/compact-gate.cjs) | PreCompact and Stop hook plus a small CLI (`notes`, `mark prepared`, `mark unsafe`, `mark safe`, `status`): holds an automatic compaction until the session has prepared for it, and asks it to prepare from the trigger. |
 | [`skill/settings.example.json`](skill/settings.example.json) | The settings snippet. |
+| [`skill/references/LESSONS.md`](skill/references/LESSONS.md) | The lessons log template (Pending and Folded) and its changelog. |
 | [`tests/run.cjs`](tests/run.cjs) | Self-test for all the scripts. |
 | [`assets/`](assets/) | The banner and the context ladder. |
 

@@ -106,3 +106,14 @@ A SessionStart hook (matcher `compact`, `scripts/count-compactions.cjs`) counts 
   3. Either give the user the start line to paste into a new session, or (unattended work) start the successor yourself through a ONE-TIME OS scheduled task, never as a child process of this session: a session launched from inside another saves no transcript and cannot be resumed. The lead-loop skill describes this self-replicating handover in full.
   4. When the new session confirms it took over, tell the user "SAFE TO CLOSE" with a checklist (state pushed, nothing left scheduled, no child runs).
   5. On the user's OK, the new session closes the old one by its PID, without killing the process tree.
+
+## 9. The skill improves itself: log lessons, fold every 3, and always before a compaction or a handover
+
+This skill gets better from real work through a lessons log, `references/LESSONS.md` (next to this file; create it from the template below if it is missing). A lesson is a decision the user made, a correction of how the work runs, or a step that failed or took too long where the better way is now known.
+
+- **Log it the same turn.** Add ONE line under `## Pending`: `- <YYYY-MM-DD HH:MM> [<first 8 chars of the session id>] <what happened> -> <the rule change>`. Quote the user's words when they gave them. Generalize; no rule for one incident only.
+- **Fold at 3.** When Pending reaches 3 lines (from any session), the next thing you do is fold them into this skill: edit the text (and scripts, with their tests), add a dated line to `references/CHANGELOG.md`, and move the 3 lines under `## Folded` with the date. Then carry on.
+- **Fold before a compaction or a handover, even with 1 or 2 lines.** Before the context is compacted or work passes to a successor session, fold every Pending line this session logged.
+- A change the user asks for directly is made at once, not queued. The compact gate (`scripts/compact-gate.cjs`) enforces the last fold: `mark prepared` refuses while this session has its own Pending lines in any skill (found by the session tag).
+
+Template for `references/LESSONS.md`: a header line, `## Pending`, `## Folded`.
