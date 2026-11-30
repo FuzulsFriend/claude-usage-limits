@@ -100,7 +100,7 @@ try {
   ok(/"decision":"block"/.test(nag.stdout) && /PREPARE/.test(nag.stdout) && /mark prepared/.test(nag.stdout), 'stop hook: from the trigger, asks the session to prepare');
   ok(gate({ session_id: sid }, ['stop']).stdout === '', 'stop hook: asks at most every 10 minutes');
   const selfTest = spawnSync(process.execPath, [path.join(scripts, 'compact-gate.cjs'), '--self-test'], { encoding: 'utf8' });
-  ok(selfTest.status === 0 && selfTest.stdout.includes('self-test ok (19 asserts)'), 'compact-gate --self-test passes: ' + selfTest.stdout);
+  ok(selfTest.status === 0 && selfTest.stdout.includes('self-test ok (23 asserts)'), 'compact-gate --self-test passes: ' + selfTest.stdout);
 } finally {
   fs.rmSync(dir, { recursive: true, force: true });
 }
