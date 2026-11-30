@@ -32,6 +32,20 @@ const readJson = (p) => { try { return JSON.parse(fs.readFileSync(p, 'utf8')); }
 const write = (p, s) => { try { fs.mkdirSync(DIR, { recursive: true }); fs.writeFileSync(p, s); } catch (e) { /* never break */ } };
 const log = (line) => { try { fs.mkdirSync(DIR, { recursive: true }); fs.appendFileSync(path.join(DIR, 'compact-gate.log'), new Date().toISOString() + ' ' + line + '\n'); } catch (e) { /* ignore */ } };
 const fresh = (iso, min, now) => { const t = Date.parse(iso || ''); return !!t && now - t <= min * 60000; };
+// Skill self-improvement: each skill keeps references/LESSONS.md. A session logs its lessons under
+// "## Pending" tagged [<first 8 chars of its session id>], folds them into the skill at 3, and ALWAYS before it compacts
+// or hands over. So 'mark prepared' refuses while this session still has its own Pending lines in any skill.
+const SKILLS = process.env.COMPACT_GATE_SKILLS || path.join(process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'), 'skills');
+function pendingLessons(id, skillsDir = SKILLS) {
+  const tag = '[' + String(id).slice(0, 8) + ']', out = [];
+  let dirs = []; try { dirs = fs.readdirSync(skillsDir); } catch (e) { return out; }
+  for (const d of dirs) {
+    let txt = ''; try { txt = fs.readFileSync(path.join(skillsDir, d, 'references', 'LESSONS.md'), 'utf8'); } catch (e) { continue; }
+    const sec = txt.split(/^## /m).find((x) => /^Pending\b/.test(x)) || '';
+    sec.split(/\r?\n/).filter((l) => /^- /.test(l) && l.includes(tag)).forEach((l) => out.push(d + ': ' + l.slice(2, 90)));
+  }
+  return out;
+}
 
 function contextPct(id, now) {
   const j = readJson(f(id, '.json'));
@@ -62,13 +76,14 @@ function nag({ state, ctx, now, stopHookActive, trigger = TRIGGER_PCT, done = 0 
   if (done >= MAX_COMPACTIONS) return 'Context is ' + ctx + '% and this session has been compacted ' + done + ' times: it does NOT'
     + ' compact again, it HANDS OVER (usage-limits skill section 8). If anything is running, run: ' + SELF + ' mark unsafe "<what>"'
     + ' and end the turn; you are asked again in ' + NAG_MIN + ' minutes. If nothing runs: write HANDOFF.md (goal, state, decisions,'
-    + ' open items, exact next steps, files, anything running), push it, start the successor through a one-time scheduled task,'
+    + ' open items, exact next steps, files, anything running), fold your Pending skill lessons into the skills, push it, start the successor through a one-time scheduled task,'
     + ' and once it confirms it took over and told the team, say SAFE TO CLOSE.';
   return 'Context is ' + ctx + '% (compaction trigger ' + trigger + '%). Find the safe moment to compact (usage-limits skill section 7).'
     + ' If anything is running in this session (a shell task, Monitor, agent, CI wait, a merge or production step mid-way), run:'
     + ' ' + SELF + ' mark unsafe "<what>" and end the turn; you are asked again in ' + NAG_MIN + ' minutes.'
     + ' If nothing runs: PREPARE (1. list running things with ids, logs and what they feed; 2. refresh your board or ledger Now;'
-    + ' 3. write down conversation-only decisions, promises and the next step; 4. ' + SELF + ' notes "<next step;'
+    + ' 3. write down conversation-only decisions, promises and the next step; 3b. fold your Pending skill lessons'
+    + ' (references/LESSONS.md of each skill you used) into the skill; 4. ' + SELF + ' notes "<next step;'
     + ' running ids; files to re-read>"), then ' + SELF + ' mark prepared, then end the turn. The automatic'
     + ' compaction runs at the next turn.';
 }
@@ -115,6 +130,8 @@ function cli(args) {
     let notes = '';
     try { notes = fs.readFileSync(f(id, '.compact-notes.md'), 'utf8').trim(); } catch (e) { /* none */ }
     if (!notes) { console.error('compact-gate: save notes first (notes "<next step; running ids; files>")'); process.exit(1); }
+    const pend = pendingLessons(id);
+    if (pend.length) { console.error('compact-gate: fold your ' + pend.length + ' Pending skill lesson(s) into the skill first (skill text + CHANGELOG, then move each line to Folded):\n  ' + pend.join('\n  ')); process.exit(1); }
     write(f(id, '.compact-state.json'), JSON.stringify({ state: 'prepared', at: now }));
     console.log('compact-gate: marked prepared; the automatic compaction may run from the next turn (for ' + PREP_FRESH_MIN + ' min)');
   } else if (cmd === 'mark' && (a === 'unsafe' || a === 'safe')) {
@@ -153,6 +170,13 @@ function selfTest() {
   t(decide({ trigger: 'auto', state: P, ctx: 55, now, done: MAX_COMPACTIONS - 1 }).hold === false, 'after 3 compactions, prepared = allow');
   t(/HANDS OVER/.test(nag({ state: P, ctx: 55, now, stopHookActive: false, trigger: 50, done: MAX_COMPACTIONS }) || ''), 'after 4 compactions the nag says hand over, even if prepared');
   t(!/HANDS OVER/.test(nag({ state: null, ctx: 55, now, stopHookActive: false, trigger: 50, done: 3 }) || ''), 'after 3 compactions the nag says prepare');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-skills-'));
+  fs.mkdirSync(path.join(tmp, 'sk', 'references'), { recursive: true });
+  fs.writeFileSync(path.join(tmp, 'sk', 'references', 'LESSONS.md'), '# L\r\n## Pending\r\n- 2026-11-30 [abcdef12] mine\r\n- 2026-11-30 [zzzzzzzz] other\r\n## Folded\r\n- 2026-11-29 [abcdef12] old\r\n');
+  t(pendingLessons('abcdef1234', tmp).length === 1, 'own Pending lesson found; Folded and other sessions ignored (CRLF file)');
+  t(pendingLessons('99999999xx', tmp).length === 0, 'no own Pending lesson = none');
+  t(/fold your Pending skill lessons/.test(nag({ state: null, ctx: 55, now, stopHookActive: false, trigger: 50 }) || ''), 'prepare nag says fold lessons');
+  t(/fold your Pending skill lessons/.test(nag({ state: P, ctx: 55, now, stopHookActive: false, trigger: 50, done: MAX_COMPACTIONS }) || ''), 'hand-over nag says fold lessons');
   console.log('compact-gate self-test ok (' + n + ' asserts)');
 }
 

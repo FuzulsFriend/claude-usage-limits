@@ -1,0 +1,3 @@
+# usage-limits changelog
+
+- 2026-11-30 Skills improve themselves. Section 9 added (log lessons in references/LESSONS.md, fold at 3, fold before compaction or handover); compact-gate mark prepared refuses while the session has own Pending lessons (self-test 19 -> 23 asserts).
