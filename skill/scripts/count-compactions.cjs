@@ -29,7 +29,7 @@ process.stdin.on('end', () => {
   const out = { hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: '' } };
   if (n >= LIMIT) {
     context += ' That is ' + LIMIT + ' or more: each compaction keeps only a summary, so detail is being lost, and a session never compacts a 5th time.'
-      + ' Tell the user plainly in your next message that you are handing over to a fresh session (do it now if your context is at 50-70%). Then: write a HANDOFF.md (goal, current state,'
+      + ' Tell the user plainly in your next message that you are handing over to a fresh session (do it at the first safe point from 30% context, by 50% at the latest). Then: write a HANDOFF.md (goal, current state,'
       + ' decisions with reasons, open items, exact next steps, the files and commands that matter, anything still running), then'
       + ' give them ONE short copy-paste start prompt in the chat that points the new session at that file. Keep working until they answer.';
     out.systemMessage = 'This session has been compacted ' + n + ' times. Claude should hand over to a fresh session now, not compact a 5th time.';
