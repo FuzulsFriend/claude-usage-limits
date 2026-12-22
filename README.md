@@ -25,12 +25,8 @@ In every case the numbers existed. Claude Code just does not hand them to the mo
 2. **Plan with what is left.** Before a big task, estimate its cost. If it will not fit before the reset, say so and propose the heavy phase for after it.
 3. **Stop at a clean boundary, not mid-step.** At 90-95% of a limit the step in hand finishes and the session stops. A money, database or merge step is never started when the budget cannot finish it.
 4. **A resume that exists.** "I'll continue after the reset" means nothing without a scheduled wake-up. The skill arms one, one minute after the reset, and tells you when it fires.
-5. **Compact by 70%, on purpose.** Heads-ups at 50, 60 and 70% of the context window, each with a verdict: is now a safe moment to compact? After 4 compactions (context at 30-50%, never a 5th), it hands over to a fresh session with a written handoff.
-6. **Automatic compaction, v2: trigger at 50%, then a safe and prepared moment.** Claude Code tries an automatic compaction from 50%. A `PreCompact` hook holds it by default and lets it through only after the session ran `notes "<...>"` and `mark prepared` (fresh for 30 minutes), or at 85% context so nothing stalls. A `Stop` hook asks the session, from the trigger and at most every 10 minutes, to find the safe moment and prepare: mark itself unsafe if anything runs, otherwise write down what it would lose and mark prepared. A manual `/compact` is never held. `mark safe` only clears an unsafe mark; it never allows a compaction.
-
-<p align="center">
-  <img src="assets/context-ladder.png" alt="The context ladder: heads-ups at 50, 60 and 70 percent, and a fresh session after 4 compactions" width="100%">
-</p>
+5. **Compact on purpose, not by accident.** One heads-up when the context window passes the compaction trigger, with a verdict: is now a safe moment to compact? After 4 compactions (context at 30-50%, never a 5th), it hands over to a fresh session with a written handoff.
+6. **Automatic compaction, v2: a trigger, then a safe and prepared moment.** The shipped defaults are a trigger at 50% (`CLAUDE_AUTOCOMPACT_PCT_OVERRIDE`, see `settings.example.json`) and a hard limit at 85% (`FORCE_PCT` in `compact-gate.cjs`). We run 45% and 65% ourselves: set the env var and edit `FORCE_PCT` to do the same. Claude Code tries an automatic compaction from the trigger. A `PreCompact` hook holds it by default and lets it through only after the session ran `notes "<...>"` and `mark prepared` (fresh for 30 minutes), or at the hard limit so nothing stalls. A `Stop` hook asks the session, from the trigger and at most every 10 minutes, to find the safe moment and prepare: mark itself unsafe if anything runs, otherwise write down what it would lose and mark prepared. A manual `/compact` is never held. `mark safe` only clears an unsafe mark; it never allows a compaction.
 
 ## Architecture
 
@@ -86,13 +82,13 @@ And the status line it came from:
 [Sonnet]  ! 5h:91%  7d:47%  ctx:58%  $4.20
 ```
 
-### A heads-up at 60% context
+### A heads-up past the trigger
 
-> This session's context is at 60%. This is a safe point to compact: nothing is running, the ledger and the handoff file are current. I recommend `/compact` now.
+> This session's context is at 52%. This is a safe point to compact: nothing is running, the ledger and the handoff file are current. I recommend `/compact` now.
 
 When it is not safe:
 
-> Context is at 60%. Not a safe point yet: two reviewers are still running and will report in a few minutes. I will tell you the moment the window opens.
+> Context is at 52%. Not a safe point yet: two reviewers are still running and will report in a few minutes. I will tell you the moment the window opens.
 
 ### A pause near the 5-hour limit
 
@@ -151,7 +147,7 @@ Copy-Item -Recurse claude-usage-limits\skill $HOME\.claude\skills\usage-limits
 }
 ```
 
-The `PreCompact` hook, the `Stop` hook and the env var are optional, and work as a set: they turn on automatic compaction from 50%, held until the session has prepared for it (`compact-gate.cjs notes "<...>"`, then `mark prepared`). Skip all three to keep compaction manual.
+The `PreCompact` hook, the `Stop` hook and the env var are optional, and work as a set: they turn on automatic compaction from the trigger, held until the session has prepared for it (`compact-gate.cjs notes "<...>"`, then `mark prepared`). Skip all three to keep compaction manual.
 
 On Windows use forward slashes in the paths (`C:/Users/you/.claude/skills/usage-limits/scripts/statusline.cjs`).
 
@@ -198,7 +194,7 @@ Things worth saying out loud:
 | [`skill/settings.example.json`](skill/settings.example.json) | The settings snippet. |
 | [`skill/references/LESSONS.md`](skill/references/LESSONS.md) | The lessons log template (Pending and Folded) and its changelog. |
 | [`tests/run.cjs`](tests/run.cjs) | Self-test for all the scripts. |
-| [`assets/`](assets/) | The banner and the context ladder. |
+| [`assets/`](assets/) | The banner, and a context ladder drawing that still shows the older 50, 60 and 70% heads-ups. |
 
 ## Field notes
 
@@ -216,7 +212,7 @@ It reads whatever the status line reports. If your plan has no 5-hour limit, it 
 A tiny reader call between phases. The advisor section (a cheaper main model that consults a stronger one at decision points) is optional guidance and usually saves tokens.
 
 **Does the skill compact for me?**
-Only if you add the optional `PreCompact` and `Stop` hooks and the env var. Then Claude Code tries a compaction from 50%, the hook holds it, and the `Stop` hook asks the session to find a safe moment and prepare: list what is running with ids, refresh its board, write the conversation-only facts and the next step to notes, then `mark prepared`. The compaction runs on the next turn. A manual `/compact` is never held. Without the hooks, a session cannot run `/compact` on itself: it tells you when, and you type it.
+Only if you add the optional `PreCompact` and `Stop` hooks and the env var. Then Claude Code tries a compaction from the trigger, the hook holds it, and the `Stop` hook asks the session to find a safe moment and prepare: list what is running with ids, refresh its board, write the conversation-only facts and the next step to notes, then `mark prepared`. The compaction runs on the next turn. A manual `/compact` is never held. Without the hooks, a session cannot run `/compact` on itself: it tells you when, and you type it.
 **Will the resume really start a new session?**
 Only if you set up the OS task it describes; the skill gives the pattern, the lead-loop skill describes the successor handover in full. The tested part of this repo is the three scripts.
 
